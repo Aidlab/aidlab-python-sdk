@@ -38,7 +38,7 @@ async def main(address: str) -> None:
 asyncio.run(main(sys.argv[1]))
 ```
 
-Each call to `collect` replaces the live, offline recording, and event selections. See [examples/README.md](examples/README.md) for scanning, recording, plotting, CSV export, multi-device, and LSL examples.
+Each call to `collect` replaces the live, offline recording, and event selections. See [examples/README.md](https://github.com/Aidlab/aidlab-python-sdk/blob/master/examples/README.md) for scanning, recording, plotting, CSV export, multi-device, and LSL examples.
 
 ## Documentation
 
@@ -56,4 +56,4 @@ mypy && pyright
 python -m build
 ```
 
-Released under the [MIT License](LICENSE.md).
+Released under the [MIT License](https://github.com/Aidlab/aidlab-python-sdk/blob/master/LICENSE.md).
