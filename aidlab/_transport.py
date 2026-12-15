@@ -1,0 +1,23 @@
+from __future__ import annotations
+
+from typing import AsyncIterator, Awaitable, Protocol
+
+
+class AidlabTransport(Protocol):
+    @property
+    def mtu_size(self) -> int:
+        """Maximum characteristic value length in bytes (ATT MTU minus 3), capped at 512."""
+        ...
+
+    async def connect(self) -> None: ...
+
+    async def disconnect(self) -> None: ...
+
+    async def read_char(self, uuid: str) -> bytes: ...
+
+    async def write_char(self, uuid: str, data: bytes, response: bool = True) -> None: ...
+
+    # Streams may be async generators or coroutines that return an async iterator.
+    def notifications(self, uuid: str) -> AsyncIterator[bytes] | Awaitable[AsyncIterator[bytes]]: ...
+
+    def disconnections(self) -> AsyncIterator[None] | Awaitable[AsyncIterator[None]]: ...
