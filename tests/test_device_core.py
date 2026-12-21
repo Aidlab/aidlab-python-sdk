@@ -25,6 +25,8 @@ from aidlab import (
     ECGEvent,
     ECGRhythm,
     EventType,
+    Exercise,
+    ExerciseEvent,
     HeartRate,
     PressureWearStateEvent,
     ProtocolViolationError,
@@ -208,14 +210,21 @@ class RecordingDelegate(DeviceDelegate):
         self.events.append((start_ms, end_ms, is_past, event))
 
 
-class DeviceCoreTest(unittest.IsolatedAsyncioTestCase):
+class CoreTestCase(unittest.IsolatedAsyncioTestCase):
+    """Runs a Device on the native core."""
+
     async def connect(
         self, transport: FakeTransport | GeneratorTransport, delegate: DeviceDelegate | None = None
     ) -> Device:
         device = Device("device", transport=transport)
         await device.connect(delegate or RecordingDelegate())
-        self.addAsyncCleanup(device.disconnect)
+        self.addAsyncCleanup(self.drop_link, device, transport)
         return device
+
+    async def drop_link(self, device: Device, transport: FakeTransport | GeneratorTransport) -> None:
+        """Ends the session without the stop of live data, whose ACK a disconnect awaits."""
+        transport.drop()
+        await self.wait_until(lambda: not device.is_connected)
 
     async def wait_until(self, condition: Callable[[], object], timeout: float = 1.0) -> None:
         deadline = asyncio.get_running_loop().time() + timeout
@@ -227,6 +236,8 @@ class DeviceCoreTest(unittest.IsolatedAsyncioTestCase):
     async def wait_for_command(self, transport: FakeTransport, after: int = 0) -> None:
         await self.wait_until(lambda: len(transport.command_bytes) > after)
 
+
+class DeviceCoreTest(CoreTestCase):
     async def collect_events(self, device: Device, transport: FakeTransport, events: list[EventType]) -> None:
         """Collects only `events` on Aidlab 2; the collect process gets PID 514."""
         sent = len(transport.command_bytes)
@@ -266,10 +277,10 @@ class DeviceCoreTest(unittest.IsolatedAsyncioTestCase):
         delegate = RecordingDelegate()
         await self.connect(transport, delegate)
 
-        transport.notify(v4_frame(b"hello\n", pid=42, process_type=0xFF))
+        transport.notify(v4_frame(b"hello\n", pid=42, process_type=0xFF, options=0x8100000000000002))
         await self.wait_until(lambda: delegate.payloads)
 
-        self.assertEqual([(42, b"hello\n", 0)], delegate.payloads)
+        self.assertEqual([(42, b"hello\n", 0x8100000000000002)], delegate.payloads)
         self.assertEqual([], delegate.errors)
 
     async def test_a1_untyped_rejection_fails_commands_and_preserves_raw_payload(self) -> None:
@@ -463,8 +474,11 @@ class DeviceCoreTest(unittest.IsolatedAsyncioTestCase):
             native = _AidlabEvent(type=event_type, code=99, timestamp=1, end_timestamp=1, confidence=-1)
             device._event_callback(None, False, pointer(native))
         device._body_position_callback(None, False, 1, 99)
+        burpee = _AidlabEvent(type=3, code=Exercise.BURPEE, timestamp=1, end_timestamp=1, confidence=0.5)
+        device._event_callback(None, False, pointer(burpee))
 
-        (_, _, _, wear), (_, _, _, cannula), (_, _, _, activity) = delegate.events
+        (_, _, _, wear), (_, _, _, cannula), (_, _, _, activity), exercise = delegate.events
+        self.assertEqual((1, 1, False, ExerciseEvent(confidence=0.5, exercise=Exercise.BURPEE)), exercise)
         assert isinstance(wear, WearStateEvent)
         assert isinstance(cannula, PressureWearStateEvent)
         assert isinstance(activity, ActivityEvent)
@@ -618,7 +632,7 @@ class DeviceCoreTest(unittest.IsolatedAsyncioTestCase):
                 transport.notify(b"\x06")
                 self.assertEqual(5, await asyncio.wait_for(collected, timeout=0.5))
                 self.assertIn(command, transport.command_bytes)
-                await device.disconnect()
+                await self.drop_link(device, transport)
 
     async def test_command_ignores_the_rejection_of_an_earlier_unknown_raw_command(self) -> None:
         transport = FakeTransport("4.1.0")
@@ -635,6 +649,7 @@ class DeviceCoreTest(unittest.IsolatedAsyncioTestCase):
         transport.notify(b"\x06")
         # The shell rejects the unknown command after the next command went out.
         transport.notify(v4_frame(b"\x01"))
+        transport.notify(v4_frame(lifecycle(1, 0, 0xFF) + bytes((1,))))
         transport.notify(v4_frame(lifecycle(0, 4, 7)))
         self.assertEqual(4, await asyncio.wait_for(synchronization, timeout=0.5))
 
@@ -716,11 +731,24 @@ class DeviceCoreTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn(b"sync stop", transport.command_bytes)
 
     async def test_legacy_collect_applies_the_storage_list(self) -> None:
-        transport = FakeTransport("2.2.10")
+        # From firmware 2.2.18 a sync process confirms each command.
+        for firmware, confirmation in (
+            ("2.2.10", [v1_frame(b"RECEIVED")]),
+            ("2.3.24", [v3_frame(lifecycle(0, 7, 7)), v3_frame(b"RECEIVED", pid=7)]),
+        ):
+            with self.subTest(firmware=firmware):
+                await self.check_legacy_storage_list(firmware, confirmation)
+
+    async def check_legacy_storage_list(self, firmware: str, confirmation: list[bytes]) -> None:
+        transport = FakeTransport(firmware)
         device = await self.connect(transport)
 
         def commands() -> list[str]:
             return re.findall(r"sync \w+ \w+", transport.command_bytes.decode("latin-1"))
+
+        with self.assertRaisesRegex(ValueError, "cannot store: SOUND_VOLUME"):
+            await device.collect([DataType.ECG], [DataType.SOUND_VOLUME])
+        self.assertEqual([], commands())
 
         collected = asyncio.create_task(
             device.collect([DataType.RESPIRATION_RATE], [DataType.ECG, DataType.RR], [EventType.ACTIVITY])
@@ -728,7 +756,8 @@ class DeviceCoreTest(unittest.IsolatedAsyncioTestCase):
 
         async def acknowledge(sent: int) -> None:
             await self.wait_until(lambda: len(commands()) == sent)
-            transport.notify(v1_frame(b"RECEIVED"))
+            for frame in confirmation:
+                transport.notify(frame)
 
         for sent in range(1, 9):
             await acknowledge(sent)
@@ -754,6 +783,12 @@ class DeviceCoreTest(unittest.IsolatedAsyncioTestCase):
             await acknowledge(sent)
         await replaced
         self.assertEqual({LEGACY_ECG}, set(device._legacy_notify_tasks))
+
+        # The streams end without a command.
+        self.assertIsNone(await device.stop_collect())
+        self.assertEqual({}, device._legacy_notify_tasks)
+        self.assertEqual(16, len(commands()))
+        await device.disconnect()
 
     async def test_a_legacy_stream_ends_with_its_session(self) -> None:
         for reconfiguration in ("concurrent", "during a link loss"):
