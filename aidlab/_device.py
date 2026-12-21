@@ -654,10 +654,10 @@ class Device:
         """Configure live and autonomous collection and the events to report.
 
         Events are delivered live only when listed in `events`; events read through synchronization are always
-        delivered. ACTIVITY adds activity to the live and stored data, PRESSURE_WEAR_STATE adds PRESSURE and EXERCISE
-        adds MOTION and ORIENTATION to the live data, ECG and SLEEP run the detectors of Aidlab 2, and WEAR_STATE and
-        USER need nothing. Exercises come only from live data. A collect that fails keeps the events of the previous
-        one.
+        delivered. ACTIVITY adds activity to the live data and to a non-empty store list, PRESSURE_WEAR_STATE adds
+        PRESSURE and EXERCISE adds MOTION and ORIENTATION to the live data, ECG and SLEEP run the detectors of
+        Aidlab 2, and WEAR_STATE and USER need nothing. Exercises come only from live data. A
+        collect that fails keeps the events of the previous one.
         Returns the PID of the collect process, or None on firmware before 3.6.0. Raises ValueError, and sends
         nothing, when the firmware does not support a requested data type or event.
         See https://www.aidlab.com/developer/docs/data-types-and-events.html#collecting-data

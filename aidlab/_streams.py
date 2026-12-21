@@ -418,8 +418,8 @@ class Aidlab(_Source[AidlabMeasurement]):
     ) -> int | None:
         """Replace all live, offline recording and event selections.
 
-        ACTIVITY adds activity to both live and store, even with store=[].
-        On Aidlab 2, ECG and SLEEP detectors can record events independently of store.
+        ACTIVITY adds activity to live, and to store unless it is empty.
+        On Aidlab 2, ECG and SLEEP events are recorded while live streaming is off, unless store is empty.
         """
         device = self._connected()
         # IMU v1 carries the quaternion alongside acceleration.
